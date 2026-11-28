@@ -73,7 +73,7 @@ export default class SettingsPage {
                 </div>
                 <div class="s-row-static border-none pb-4">
                     <div class="s-row-body">
-                        <div class="s-row-label-desc">Compacts the overlayfsx image file to reclaim empty space left behind by deleted or updated modules.</div>
+                        <div class="s-row-label-desc">Reclaims unused image blocks through the mounted filesystem when the device supports discard.</div>
                     </div>
                 </div>
                 <div class="s-actions pt-6">
@@ -284,7 +284,7 @@ export default class SettingsPage {
     async optimizeStorage(btn) {
         const ok = await this.app.utils.confirmAction(
             'Optimize Storage',
-            'Compact the modules image to reclaim unused space. This creates a temporary copy and may take a minute.<br><br><strong>Reboot required</strong> for size changes to appear in file managers.',
+            'Ask the mounted filesystem to discard unused image blocks. The image stays mounted and is never copied or replaced.',
             'Optimize'
         );
         if (!ok) return;
@@ -296,15 +296,12 @@ export default class SettingsPage {
         try {
             this.app.utils.showToast('Starting storage optimization', 'info');
             const cmd = `
-                dd if=/dev/zero of="${CONFIG.MNT_DIR}/zero.fill" bs=1M 2>/dev/null
-                rm -f "${CONFIG.MNT_DIR}/zero.fill"
-                "${CONFIG.BINARY}" xcp "${CONFIG.IMG_FILE}" "${CONFIG.IMG_FILE}.new" --punch-hole
-                mv "${CONFIG.IMG_FILE}.new" "${CONFIG.IMG_FILE}"
-                chmod 644 "${CONFIG.IMG_FILE}"
-                chcon u:object_r:ksu_file:s0 "${CONFIG.IMG_FILE}"
+                mountpoint -q "${CONFIG.MNT_DIR}" || { echo "Modules image is not mounted" >&2; exit 1; }
+                command -v fstrim >/dev/null 2>&1 || { echo "fstrim is unavailable on this device" >&2; exit 1; }
+                fstrim -v "${CONFIG.MNT_DIR}"
             `;
             await this.app.utils.execCommand(cmd);
-            this.app.utils.showToast('Storage optimized! Reboot to apply changes.', 'success');
+            this.app.utils.showToast('Unused image blocks reclaimed', 'success');
             await this.update();
         } catch (err) {
             this.app.utils.logToFile(`Optimization engine failure: ${err.message}`, 'ERROR');

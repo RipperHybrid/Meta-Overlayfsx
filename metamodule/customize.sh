@@ -92,6 +92,7 @@ if [ "$IS_FIRST_INSTALL" = true ]; then
             ORIG_MODPATH="$MODPATH"
             ORIG_MODID="$MODID"
             SYNC_COUNT=0
+            SYNC_FAILED=0
 
             # Scan active modules first, then pending un-rebooted updates
             for base_dir in /data/adb/modules /data/adb/modules_update; do
@@ -117,8 +118,12 @@ if [ "$IS_FIRST_INSTALL" = true ]; then
 
                         ui_print "- Syncing [$dir_label] module: $MODID"
                         check_conflicts
-                        post_install_to_image
-                        SYNC_COUNT=$((SYNC_COUNT + 1))
+                        if post_install_to_image; then
+                            SYNC_COUNT=$((SYNC_COUNT + 1))
+                        else
+                            SYNC_FAILED=1
+                            ui_print "- Failed to sync $MODID; partial staged data was discarded"
+                        fi
                     fi
                 done
             done
@@ -135,6 +140,7 @@ if [ "$IS_FIRST_INSTALL" = true ]; then
             else
                 ui_print "- No existing/pending modules required syncing."
             fi
+            [ "$SYNC_FAILED" -eq 0 ] || ui_print "- Warning: Some modules could not be synced; check available space and the install log."
         else
             ui_print "- Warning: Could not mount image for initial sync."
         fi

@@ -27,7 +27,7 @@ if module_requires_overlay_move; then
     check_conflicts
 
     # Move files to image
-    post_install_to_image
+    post_install_to_image || exit 1
     log "Reboot required for changes to take effect"
 else
     log "Skipping move to modules image"

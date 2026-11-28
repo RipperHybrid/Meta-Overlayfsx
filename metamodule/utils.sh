@@ -203,15 +203,35 @@ post_install_to_image() {
         chmod 755 "$MNT_DIR" 2>/dev/null || true
     fi
 
-    # Always stage to a pending update folder.
-    # Because this folder is not actively mounted by OverlayFS, the VFS cache is 100% safe.
+    # Build a complete staging directory before publishing it as an update.
+    # This keeps a failed/ENOSPC copy from appearing as a successful partial update.
     log "Staging payload to ${MODID}_update."
     MOD_IMG_DIR="$MNT_DIR/${MODID}_update"
+    STAGING_DIR="$MNT_DIR/${MODID}_update.tmp"
+    PREVIOUS_DIR="$MNT_DIR/${MODID}_update.old"
 
-    # Nuke any failed previous staging attempts to ensure a clean slate
-    rm -rf "$MOD_IMG_DIR"
-    mkdir -p "$MOD_IMG_DIR"
-    chmod 755 "$MOD_IMG_DIR" 2>/dev/null || true
+    # Recover the last update if the previous installer was interrupted between renames.
+    if { [ -e "$PREVIOUS_DIR" ] || [ -L "$PREVIOUS_DIR" ]; } &&
+       [ ! -e "$MOD_IMG_DIR" ] && [ ! -L "$MOD_IMG_DIR" ]; then
+        mv "$PREVIOUS_DIR" "$MOD_IMG_DIR" || {
+            log ERROR "Failed to recover previous staged update for $MODID"
+            return 1
+        }
+    fi
+
+    rm -rf "$STAGING_DIR" || {
+        log ERROR "Failed to clean incomplete staging data for $MODID"
+        return 1
+    }
+    rm -rf "$PREVIOUS_DIR" || {
+        log ERROR "Failed to clean previous staging data for $MODID"
+        return 1
+    }
+    mkdir -p "$STAGING_DIR" || {
+        log ERROR "Failed to create staging directory for $MODID"
+        return 1
+    }
+    chmod 755 "$STAGING_DIR" 2>/dev/null || true
 
     for partition in system vendor product system_ext odm oem; do
         SRC_DIR="$MODPATH/$partition"
@@ -219,16 +239,35 @@ post_install_to_image() {
             log "Copying $partition/ to staging area"
 
             # Since this is an unmounted staging dir, we can just aggressively copy the whole folder
-            cp -af "$SRC_DIR" "$MOD_IMG_DIR/" || {
-                log "Failed to copy $partition"
-                continue
+            cp -af "$SRC_DIR" "$STAGING_DIR/" || {
+                log ERROR "Failed to copy $partition for $MODID; staged update discarded"
+                rm -rf "$STAGING_DIR"
+                return 1
             }
 
-            DEST_DIR="$MOD_IMG_DIR/$partition"
+            DEST_DIR="$STAGING_DIR/$partition"
             copy_selinux_contexts "$SRC_DIR" "$DEST_DIR"
         fi
     done
 
+    if [ -e "$MOD_IMG_DIR" ] || [ -L "$MOD_IMG_DIR" ]; then
+        mv "$MOD_IMG_DIR" "$PREVIOUS_DIR" || {
+            log ERROR "Failed to preserve previous staged update for $MODID"
+            rm -rf "$STAGING_DIR"
+            return 1
+        }
+    fi
+
+    if ! mv "$STAGING_DIR" "$MOD_IMG_DIR"; then
+        log ERROR "Failed to publish staged update for $MODID"
+        if [ -e "$PREVIOUS_DIR" ] || [ -L "$PREVIOUS_DIR" ]; then
+            mv "$PREVIOUS_DIR" "$MOD_IMG_DIR" || log ERROR "Failed to restore previous staged update for $MODID"
+        fi
+        rm -rf "$STAGING_DIR"
+        return 1
+    fi
+
+    rm -rf "$PREVIOUS_DIR"
     log "Module content staged to image successfully"
 }
 
