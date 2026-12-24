@@ -2,7 +2,6 @@ name: Build and Release
 
 on:
   workflow_dispatch:
-  push:
 
 permissions:
   contents: write
@@ -23,7 +22,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: main
+          ref: Master
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -115,13 +114,24 @@ jobs:
         with:
           name: release-body
 
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag_name }}
+          name: ${{ needs.build.outputs.repo_name }} Version ${{ needs.build.outputs.tag_name }}
+          body_path: release_body.md
+          files: ${{ needs.build.outputs.zip_name }}
+          draft: false
+          prerelease: false
+
       - name: Send to Telegram
-        if: always()
         continue-on-error: true
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.MAIN_BUILDS }}
           ZIP_NAME: ${{ needs.build.outputs.zip_name }}
+          TAG_NAME: ${{ needs.build.outputs.tag_name }}
+          REPO_NAME: ${{ needs.build.outputs.repo_name }}
           REPO_SLUG: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           COMMIT_HASH: ${{ github.sha }}
@@ -136,37 +146,70 @@ jobs:
             exit 1
           fi
 
-          if [ "$EVENT_NAME" == "workflow_dispatch" ]; then
-            BTN_TEXT="Manual Run ⚡️"
-            BTN_URL="${SERVER_URL}/${REPO_SLUG}/actions/runs/${RUN_ID}"
-          else
-            BTN_TEXT="View Commit 📝"
-            BTN_URL="${SERVER_URL}/${REPO_SLUG}/commit/${COMMIT_HASH}"
-          fi
+          python3 - <<'EOF'
+          import json, os, re
 
-          REPO_URL="${SERVER_URL}/${REPO_SLUG}"
-          KEYBOARD_JSON="{\"inline_keyboard\":[[{\"text\":\"$BTN_TEXT\",\"url\":\"$BTN_URL\"},{\"text\":\"Repo 🏠\",\"url\":\"$REPO_URL\"}]]}"
+          repo_url = f"{os.environ['SERVER_URL']}/{os.environ['REPO_SLUG']}"
+          tag_name = os.environ["TAG_NAME"]
+          repo_name = os.environ["REPO_NAME"]
+          release_url = f"{repo_url}/releases/tag/{tag_name}"
 
-          CAPTION=$(cat release_body.md | sed -e 's/^[ \t]*\* /• /g' -e 's/[*_`#]//g')
+          if os.environ["EVENT_NAME"] == "workflow_dispatch":
+              btn_text = "Manual Run"
+              btn_url = f"{repo_url}/actions/runs/{os.environ['RUN_ID']}"
+          else:
+              btn_text = "View Commit"
+              btn_url = f"{repo_url}/commit/{os.environ['COMMIT_HASH']}"
 
-          if [ ${#CAPTION} -ge 1024 ]; then
-            CAPTION="${CAPTION:0:900}
+          keyboard = {
+              "inline_keyboard": [
+                  [{"text": f"Release {tag_name}", "url": release_url}],
+                  [{"text": btn_text, "url": btn_url}, {"text": "Repo", "url": repo_url}],
+              ]
+          }
 
-          (Changelog truncated. Click to see full changes)"
-          fi
+          with open("release_body.md", "r", encoding="utf-8") as f:
+              raw = f.read()
 
-          curl -v -F "chat_id=$CHAT_ID" \
+          cleaned = []
+          for line in raw.splitlines():
+              line = re.sub(r"^[ \t]*[-*]\s+", "- ", line.rstrip())
+              line = re.sub(r"^#{1,6}\s+", "", line)
+              line = line.replace("**", "").replace("`", "")
+              cleaned.append(line)
+
+          footer = "\n\nFull changelog on GitHub Release."
+          limit = 1024 - len(footer)
+          header = f"{repo_name} {tag_name}\n"
+
+          lines = []
+          total = len(header)
+          truncated = False
+          for line in cleaned:
+              if not line.strip() and not lines:
+                  continue
+              add = len(line) + 1
+              if total + add > limit:
+                  truncated = True
+                  break
+              lines.append(line)
+              total += add
+
+          caption = (header + "\n".join(lines)).rstrip()
+          if truncated:
+              caption += footer
+          if len(caption) > 1024:
+              caption = caption[:1021] + "..."
+
+          with open("tg_caption.txt", "w", encoding="utf-8") as f:
+              f.write(caption)
+          with open("tg_keyboard.json", "w", encoding="utf-8") as f:
+              json.dump(keyboard, f)
+          EOF
+
+          curl -fsS -F "chat_id=$CHAT_ID" \
                -F "document=@$ZIP_NAME" \
-               -F "caption=$CAPTION" \
-               -F "reply_markup=$KEYBOARD_JSON" \
-               "https://api.telegram.org/bot$BOT_TOKEN/sendDocument"
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v1
-        with:
-          tag_name: ${{ needs.build.outputs.tag_name }}
-          name: ${{ needs.build.outputs.repo_name }} Version ${{ needs.build.outputs.tag_name }}
-          body_path: release_body.md
-          files: ${{ needs.build.outputs.zip_name }}
-          draft: false
-          prerelease: false
+               -F "caption=<tg_caption.txt" \
+               -F "reply_markup=<tg_keyboard.json" \
+               "https://api.telegram.org/bot$BOT_TOKEN/sendDocument" > /dev/null
+          rm -f tg_caption.txt tg_keyboard.json

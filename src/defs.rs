@@ -15,3 +15,6 @@ pub const SKIP_MOUNT_FILE_NAME: &str = "skip_mount";
 // System directories
 pub const SYSTEM_RW_DIR: &str = "/data/adb/modules/.rw/";
 pub const KSU_OVERLAY_SOURCE: &str = "KSU";
+// Runtime state paths for mount verification and policy
+pub const MOUNT_RESULT_FILE: &str = "/data/adb/overlayfsx/mount-result.json";
+pub const POLICY_FILE: &str = "/data/adb/overlayfsx/policy.json";

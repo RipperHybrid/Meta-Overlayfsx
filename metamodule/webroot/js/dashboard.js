@@ -1,12 +1,17 @@
-export default class DashboardPage {
+export class DashboardPage {
     constructor(app) {
         this.app = app;
         this.data = {
-            deviceInfo: { model: '—', android: '—' },
-            ksuVersion: '—',
-            moduleStats: { total: 0, active: 0, inactive: 0, updating: 0, uninstalling: 0 },
-            partitionData: [],
-            imageUsage: { total: 0, used: 0, free: 0, percent: 0, mounted: false, exists: false, freeFormatted: '0 B' }
+            device: { model: '-', android: '-' },
+            ksu: { name: '', short: '-', full: '-' },
+            stats: { total: 0, active: 0, partial: 0, failed: 0 },
+            mount: { status: 'OK', failedPartitions: [] },
+            pending: { coreUpdatePending: false, optimizeScheduled: false },
+            partitions: [],
+            usage: {
+                used: 0, total: 0, free: 0, percent: 0, mounted: false, exists: false,
+                usedFormatted: '0 B', totalFormatted: '0 B', freeFormatted: '0 B'
+            }
         };
     }
 
@@ -15,290 +20,254 @@ export default class DashboardPage {
         return this.buildHTML();
     }
 
+    formatKsu(raw) {
+        if (!raw || raw === '-' || raw === 'N/A') return { short: '-', full: raw || '-' };
+        const clean = raw.split('(')[0].trim().replace(/-g[0-9a-fA-F]+.*$/, '');
+        return { short: clean || raw, full: raw };
+    }
+
     buildHTML() {
-        const { imageUsage, moduleStats, deviceInfo, ksuVersion, partitionData } = this.data;
-        const total = imageUsage.total || 1;
-        const free = imageUsage.free || 0;
-        const c = 2 * Math.PI * 58;
+        const { usage, stats, device, ksu, partitions, mount, pending } = this.data;
+        const esc = this.app.utils.escapeHTML;
+        const managerName = esc(ksu.name);
+        const percent = Math.max(0, Math.min(100, usage.percent || 0));
+        const hasIssue = stats.partial > 0 || stats.failed > 0 || mount.status === 'Partial' || mount.status === 'Failed';
+        const failed = mount.failedPartitions.length
+            ? ` Failed partitions: ${esc(mount.failedPartitions.join(', '))}.`
+            : '';
+        const pendingNote = pending.coreUpdatePending && pending.optimizeScheduled
+            ? ' A new OverlayFSx update and storage compaction will apply on the next boot.'
+            : (pending.coreUpdatePending
+                ? ' A new OverlayFSx update is ready. Reboot to apply it.'
+                : (pending.optimizeScheduled ? ' Storage compaction will run on the next boot.' : ''));
 
-        const colors = {
-            'system': { hex: '#f87171', var: '--red', filter: 'glow-red' },
-            'product': { hex: '#22d3ee', var: '--cyan', filter: 'glow-cyan' },
-            'vendor': { hex: '#34d399', var: '--green', filter: 'glow-green' },
-            'system_ext': { hex: '#fbbf24', var: '--yellow', filter: 'glow-yellow' },
-            'odm': { hex: '#a78bfa', var: '--violet', filter: 'glow-violet' },
-            'oem': { hex: '#fb923c', var: '--orange', filter: 'glow-orange' }
-        };
-
-        let svgSegments = '';
-        let legendHtml = '';
-        let rowsHtml = '';
-        let offset = 0;
-
-        for (const p of partitionData) {
-            let pct = (p.bytes / total) * 100;
-            if (pct > 0 && pct < 0.1) pct = 0.1;
-            pct = parseFloat(pct.toFixed(1));
-
-            const dash = `${(pct / 100) * c} ${c}`;
-            const currentOffset = offset;
-            offset -= ((pct / 100) * c);
-
-            const cDef = colors[p.name] || { hex: '#ffffff', var: '--text', filter: '' };
-            const pName = p.name.charAt(0).toUpperCase() + p.name.slice(1);
-
-            svgSegments += `<circle cx="80" cy="80" r="58" class="donut-seg" stroke="${cDef.hex}" stroke-dasharray="${dash}" stroke-dashoffset="${currentOffset}" ${cDef.filter ? `filter="url(#${cDef.filter})"` : ''} />`;
-
-            legendHtml += `
-                <div class="legend-item">
-                    <div class="legend-dot" style="background:${cDef.hex};color:${cDef.hex};box-shadow:0 0 8px currentColor;"></div>
-                    <div class="legend-info">
-                        <div class="legend-name">${pName}</div>
-                        <div class="legend-pct" style="color:var(${cDef.var})">${pct}% · ${this.app.utils.formatBytes(p.bytes)}</div>
-                    </div>
-                </div>`;
-
-            rowsHtml += `
-                <div class="partition-row">
-                    <div class="partition-icon" style="background:var(${cDef.var}-dim);border-color:rgba(255,255,255,0.1);color:var(${cDef.var});">${p.name.substring(0,3)}</div>
-                    <div class="partition-info">
-                        <div class="partition-name">${pName}</div>
-                        <div class="partition-sub">Overlay data</div>
-                        <div class="partition-bar">
-                            <div class="partition-bar-fill" style="width:${pct}%;background:linear-gradient(90deg,var(${cDef.var}),transparent);"></div>
-                        </div>
-                    </div>
-                    <div class="partition-right">
-                        <div class="partition-pct" style="color:var(${cDef.var})">${pct}%</div>
-                        <div class="partition-bytes">${this.app.utils.formatBytes(p.bytes)}</div>
-                    </div>
-                </div>`;
+        let state;
+        if (!usage.exists) {
+            state = { cls: 'bad', title: 'Image not found', text: 'Open Settings to check the image path.' + failed + pendingNote };
+        } else if (!usage.mounted) {
+            state = { cls: 'warn', title: 'Waiting for mount', text: 'The image exists but is not mounted yet.' + failed + pendingNote };
+        } else if (hasIssue) {
+            state = { cls: 'warn', title: 'Some files are not live', text: 'Check module details for the exact files and errors.' + failed + pendingNote };
+        } else if (pending.coreUpdatePending && pending.optimizeScheduled) {
+            state = { cls: 'warn', title: 'Update pending reboot', text: 'A new OverlayFSx update and storage compaction will apply on the next boot.' };
+        } else if (pending.coreUpdatePending) {
+            state = { cls: 'warn', title: 'Update pending reboot', text: 'A new OverlayFSx update is ready. Reboot to apply it.' };
+        } else if (pending.optimizeScheduled) {
+            state = { cls: 'warn', title: 'Compaction scheduled', text: 'Storage compaction will run on the next boot. Reboot to apply.' };
+        } else {
+            state = { cls: 'ok', title: 'Everything is ready', text: 'Your module image is mounted and active.' };
         }
 
-        let freePct = (free / total) * 100;
-        if (freePct > 0 && freePct < 0.1) freePct = 0.1;
-        freePct = parseFloat(freePct.toFixed(1));
+        const hasPending = pending.coreUpdatePending || pending.optimizeScheduled;
+        const chip = !usage.mounted
+            ? (usage.exists ? 'Not mounted' : 'Missing image')
+            : (hasIssue ? esc(mount.status) : (hasPending ? 'Reboot needed' : 'Mounted'));
 
-        const freeDash = `${(freePct / 100) * c} ${c}`;
-        svgSegments += `<circle cx="80" cy="80" r="58" class="donut-seg part-free" stroke-dasharray="${freeDash}" stroke-dashoffset="${offset}"/>`;
-
-        const mountStatusClass = imageUsage.mounted ? 'ok' : (imageUsage.exists ? 'warn' : 'bad');
-        const mountStatusText = imageUsage.mounted ? 'Mounted' : (imageUsage.exists ? 'Unmounted' : 'No Image');
-
-        const statsHtml = [];
-        statsHtml.push(`<span class="text-green">${moduleStats.active} Active</span>`);
-        if (moduleStats.inactive > 0) statsHtml.push(`<span class="text-red">${moduleStats.inactive} Disabled</span>`);
-        if (moduleStats.updating > 0) statsHtml.push(`<span class="text-yellow">${moduleStats.updating} Update</span>`);
-        if (moduleStats.uninstalling > 0) statsHtml.push(`<span class="text-red-dim">${moduleStats.uninstalling} Uninstall</span>`);
+        const partitionLines = partitions.length
+            ? partitions.map(partition => {
+                const ratio = usage.total ? (partition.bytes / usage.total) * 100 : 0;
+                return `
+                    <div class="partition-row">
+                        <span class="partition-name">${esc(partition.name)}</span>
+                        <span class="partition-track"><span style="width:${ratio}%"></span></span>
+                        <b>${esc(this.app.utils.formatBytes(partition.bytes))}</b>
+                    </div>
+                `;
+            }).join('')
+            : '<div class="empty-note">No partition data yet.</div>';
 
         return `
-        <div class="dashboard-page">
-            <div class="storage-donut-card">
-                <div class="donut-wrap">
-                    <div class="donut-svg-wrap">
-                        <svg class="donut-svg" viewBox="0 0 160 160">
-                            <defs>
-                                <filter id="glow-red"><feGaussianBlur stdDeviation="2" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-                                <filter id="glow-cyan"><feGaussianBlur stdDeviation="2" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-                                <filter id="glow-green"><feGaussianBlur stdDeviation="2" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-                                <filter id="glow-yellow"><feGaussianBlur stdDeviation="2" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-                                <filter id="glow-violet"><feGaussianBlur stdDeviation="2" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-                                <filter id="glow-orange"><feGaussianBlur stdDeviation="2" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-                            </defs>
-                            <circle cx="80" cy="80" r="58" class="donut-bg"/>
-                            ${svgSegments}
-                        </svg>
-                        <div class="donut-center">
-                            <div class="donut-center-pct">Storage</div>
-                            <div class="donut-center-label">${this.app.utils.formatBytes(total)}</div>
-                        </div>
-                    </div>
-                    <div class="donut-legend">
-                        ${legendHtml}
-                        <div class="legend-item">
-                            <div class="legend-dot part-free"></div>
-                            <div class="legend-info">
-                                <div class="legend-name">Unused</div>
-                                <div class="legend-pct part-free-text">${freePct}% · ${imageUsage.freeFormatted}</div>
-                            </div>
-                        </div>
-                    </div>
+        <div class="page">
+            <section class="hero-card ${state.cls}">
+                <span class="hero-kicker">Current status</span>
+                <h2 class="hero-title">${state.title}</h2>
+                <p class="hero-copy">${state.text}</p>
+                <span class="status-chip ${state.cls}">${chip}</span>
+            </section>
+
+            <div class="tile-grid">
+                <div class="stat-tile">
+                    <span class="stat-label">Overlay modules</span>
+                    <b class="stat-value ok" data-count="${stats.active}">0</b>
                 </div>
-                <div class="partition-rows">
-                    ${rowsHtml}
-                    <div class="partition-row">
-                        <div class="partition-icon part-free">FRE</div>
-                        <div class="partition-info">
-                            <div class="partition-name">Unused Space</div>
-                            <div class="partition-sub">Available for new modules</div>
-                        </div>
-                        <div class="partition-right">
-                            <div class="partition-pct part-free-text">${freePct}%</div>
-                            <div class="partition-bytes">${imageUsage.freeFormatted}</div>
-                        </div>
-                    </div>
+                <div class="stat-tile">
+                    <span class="stat-label">Partial modules</span>
+                    <b class="stat-value warn" data-count="${stats.partial}">0</b>
+                </div>
+                <div class="stat-tile">
+                    <span class="stat-label">Failed modules</span>
+                    <b class="stat-value bad" data-count="${stats.failed}">0</b>
+                </div>
+                <div class="stat-tile">
+                    <span class="stat-label">Stored modules</span>
+                    <b class="stat-value" data-count="${stats.total}">0</b>
                 </div>
             </div>
 
-            <div class="stat-chip-wide" id="btn-view-modules" role="button">
-                <div class="scw-icon">
-                    ${this.app.icon('cubes')}
-                </div>
-                <div class="scw-info">
-                    <div class="scw-title">${moduleStats.total} Modules Installed</div>
-                    <div class="scw-stats">
-                        ${statsHtml.join('<span>·</span>')}
+            <section class="section-card">
+                <div class="section-head">
+                    <div>
+                        <div class="section-title">Storage</div>
+                        <div class="section-note">Image size ${esc(usage.totalFormatted)}</div>
                     </div>
+                    <b class="section-value">${percent}%</b>
                 </div>
-                <div class="scw-arrow">
-                    <svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+                <div class="progress-track"><span style="width:${percent}%"></span></div>
+                <div class="progress-legend">
+                    <span>${esc(usage.usedFormatted)} used</span>
+                    <span>${esc(usage.freeFormatted)} free</span>
                 </div>
-            </div>
+                <div class="button-row">
+                    <button class="primary-btn" id="btn-view-modules">Manage modules</button>
+                </div>
+            </section>
 
-            <div class="info-pair">
-                <div class="info-glass info-full">
-                    <div class="info-glass-header">
-                        <div class="info-glass-title">Image Status</div>
-                        <span class="info-glass-tag ${mountStatusClass}">${mountStatusText}</span>
-                    </div>
-                    <div class="info-rows-grid">
-                        <div class="info-row"><span class="k">Status</span><span class="v ${mountStatusClass}">${mountStatusText}</span></div>
-                        <div class="info-row"><span class="k">File</span><span class="v ${imageUsage.exists ? 'ok' : 'bad'}">${imageUsage.exists ? 'Found' : 'Missing'}</span></div>
-                        <div class="info-row"><span class="k">Filesystem</span><span class="v">ext4</span></div>
+            <section class="section-card">
+                <div class="section-head">
+                    <div>
+                        <div class="section-title">Partition use</div>
+                        <div class="section-note">Space reported by the mounted image</div>
                     </div>
                 </div>
+                <div class="section-body partition-list">${partitionLines}</div>
+            </section>
 
-                <div class="info-glass info-full">
-                    <div class="info-glass-header">
-                        <div class="info-glass-title">Device</div>
-                        <span class="info-glass-tag">${ksuVersion}</span>
-                    </div>
-                    <div class="info-rows-grid">
-                        <div class="info-row"><span class="k">Model</span><span class="v">${deviceInfo.model}</span></div>
-                        <div class="info-row"><span class="k">Android</span><span class="v">${deviceInfo.android}</span></div>
-                        <div class="info-row"><span class="k">Root</span><span class="v ok">Active</span></div>
+            <section class="section-card">
+                <div class="section-head">
+                    <div>
+                        <div class="section-title">Device</div>
+                        <div class="section-note">Details from Android${managerName ? ` and ${managerName}` : ''}</div>
                     </div>
                 </div>
-            </div>
+                <div class="section-body identity-list">
+                    <div class="identity-row"><span>Model</span><b>${esc(device.model)}</b></div>
+                    <div class="identity-row"><span>Android</span><b>${esc(device.android)}</b></div>
+                    <div class="identity-row">
+                        <span>${managerName || 'Root manager'} version</span>
+                        <b class="link-button" id="btn-ksu-info" role="button">${esc(ksu.short)}</b>
+                    </div>
+                </div>
+            </section>
         </div>
         `;
+    }
+
+    formatStatus(status) {
+        const value = String(status || '').toLowerCase();
+        if (value === 'ok') return 'OK';
+        if (value === 'partial') return 'Partial';
+        if (value === 'failed') return 'Failed';
+        return String(status || 'Unknown');
+    }
+
+    async loadMountState() {
+        const state = { status: 'OK', active: null, partial: 0, failed: 0, failedPartitions: [] };
+        const mountResult = await this.app.utils.readMountResult();
+        if (mountResult?.status) {
+            state.status = this.formatStatus(mountResult.status);
+            Object.entries(mountResult.partitions || {}).forEach(([name, partition]) => {
+                if (partition.status === 'failed' || partition.status === 'partial') state.failedPartitions.push(`/${name}`);
+            });
+        }
+
+        const data = await this.app.utils.inspectRaw();
+        if (!data) return state;
+        state.active = data.stats?.active ?? null;
+        state.partial = data.stats?.partial || 0;
+        state.failed = data.stats?.failed || 0;
+        if (data.mount_status) {
+            state.status = this.formatStatus(data.mount_status);
+        }
+        (data.partition_states || []).forEach(partition => {
+            if ((partition.status === 'failed' || partition.status === 'partial') && !state.failedPartitions.includes(`/${partition.name}`)) {
+                state.failedPartitions.push(`/${partition.name}`);
+            }
+        });
+        return state;
     }
 
     async loadData() {
         try {
             const utils = this.app.utils;
-            const propsCmd = `getprop ro.product.model; echo "|||"; getprop ro.build.version.release; echo "|||"; ksud -V 2>/dev/null || echo "—"`;
-            const propsOut = await utils.execCommand(propsCmd);
-            const [model, android, ksuVersion] = propsOut.split('|||').map(s => s.trim());
+            const props = await utils.execCommand(
+                `getprop ro.product.model; echo "|||"; getprop ro.build.version.release`
+            );
+            const [model, android] = props.split('|||').map(value => value.trim());
+            const manager = await utils.detectManager();
+            const modules = await utils.listModules().catch(() => []);
+            const mountState = await this.loadMountState();
 
-            const modules = await this.getModules();
-
-            this.data.deviceInfo = { model: model || '—', android: android || '—' };
-            this.data.ksuVersion = ksuVersion || '—';
-            this.data.moduleStats = {
+            this.data.device = { model: model || '-', android: android || '-' };
+            this.data.ksu = { name: manager.name, ...this.formatKsu(manager.version) };
+            this.data.stats = {
                 total: modules.length,
-                active: modules.filter(m => m.enabled && !m.removePending).length,
-                inactive: modules.filter(m => !m.enabled && !m.removePending).length,
-                updating: modules.filter(m => m.hasUpdate).length,
-                uninstalling: modules.filter(m => m.removePending).length
+                active: mountState.active ?? modules.filter(item => item.enabled && !item.removePending).length,
+                partial: mountState.partial,
+                failed: mountState.failed
             };
+            this.data.mount = {
+                status: mountState.status,
+                failedPartitions: mountState.failedPartitions
+            };
+            this.data.pending = await utils.getPendingFlags();
+            this.data.usage = await utils.getStorageUsage(CONFIG.IMG_FILE, CONFIG.MNT_DIR);
+            this.data.partitions = [];
 
-            this.data.imageUsage = await utils.getStorageUsage(CONFIG.IMG_FILE, CONFIG.MNT_DIR);
-            this.data.partitionData = [];
-
-            if (this.data.imageUsage.mounted) {
-                const partsCmd = `
+            if (this.data.usage.mounted) {
+                const command = `
                     for p in system vendor product system_ext odm oem; do
                         sz=0
                         for d in "${CONFIG.MNT_DIR}"/*/"$p"; do
                             if [ -d "$d" ]; then
                                 k=$(du -sk "$d" 2>/dev/null | awk '{print $1}')
-                                if [ -n "$k" ]; then
-                                    sz=$((sz + k))
-                                fi
+                                if [ -n "$k" ]; then sz=$((sz + k)); fi
                             fi
                         done
-                        if [ "$sz" -gt 0 ]; then
-                            echo "$p|$sz"
-                        fi
+                        if [ "$sz" -gt 0 ]; then echo "$p|$sz"; fi
                     done
                 `;
-                const out = await utils.execCommand(partsCmd);
-                if (out) {
-                    out.trim().split('\n').forEach(line => {
+                const output = await utils.execCommand(command);
+                if (output) {
+                    output.trim().split('\n').forEach(line => {
                         const parts = line.split('|');
                         if (parts.length === 2) {
-                            const val = (parseInt(parts[1].trim()) || 0) * 1024;
-                            if (val > 0) this.data.partitionData.push({ name: parts[0].trim(), bytes: val });
+                            const bytes = (parseInt(parts[1].trim()) || 0) * 1024;
+                            if (bytes > 0) this.data.partitions.push({ name: parts[0].trim(), bytes });
                         }
                     });
                 }
             }
-        } catch (err) {}
+        } catch (error) {}
     }
 
-    async getModules() {
-        try {
-            const utils = this.app.utils;
-            const mounted = await utils.execCommand(`mountpoint -q "${CONFIG.MNT_DIR}" && echo "1"`).then(() => true).catch(() => false);
-            if (!mounted) return [];
+    animateCounts() {
+        document.querySelectorAll('#page-content [data-count]').forEach(element => {
+            const target = Number(element.dataset.count) || 0;
+            if (target === 0) { element.textContent = '0'; return; }
+            const start = performance.now();
+            const step = now => {
+                const progress = Math.min(1, (now - start) / 620);
+                const eased = 1 - Math.pow(1 - progress, 3);
+                element.textContent = String(Math.round(target * eased));
+                if (progress < 1) requestAnimationFrame(step);
+            };
+            requestAnimationFrame(step);
+        });
+    }
 
-            const cmd = `
-                sizes=$(du -sk "${CONFIG.MODULES_DIR}"/* 2>/dev/null)
-                ls -1 "${CONFIG.MNT_DIR}" 2>/dev/null | grep -v 'lost+found' | grep -v '_update$' | while read -r id; do
-                    [ -z "$id" ] && continue
-                    p="${CONFIG.MODULES_DIR}/$id"
-                    name=$(grep "^name=" "$p/module.prop" 2>/dev/null | cut -d'=' -f2-)
-                    [ -z "$name" ] && name=""
-                    exists=$([ -d "$p" ] && echo "1" || echo "0")
-                    upd=$([ -f "$p/update" ] && echo "1" || echo "0")
-                    rmv=$([ -f "$p/remove" ] && echo "1" || echo "0")
-                    dis=$([ -f "$p/disable" ] && echo "1" || echo "0")
-                    size=0
-                    if [ "$exists" = "1" ]; then
-                        size=$(echo "$sizes" | grep -w "$p" | awk '{print $1}')
-                        [ -z "$size" ] && size=0
-                    fi
-                    echo "$id|__NAME__|$name|__STAT__|$exists|$upd|$rmv|$dis|$size"
-                done
-            `;
-            const out = await utils.execCommand(cmd);
-            if (!out) return [];
-
-            const modules = [];
-            const lines = out.trim().split('\n');
-            for (const line of lines) {
-                if (!line.includes('|__NAME__|')) continue;
-                const parts = line.split('|__STAT__|');
-                const [id, namePart] = parts[0].split('|__NAME__|');
-                const [existsStr, updStr, rmvStr, disStr, sizeStr] = parts[1].split('|');
-
-                const exists = existsStr === '1';
-                const hasUpdate = updStr === '1';
-                const removePending = rmvStr === '1';
-                const disabled = disStr === '1';
-
-                const name = namePart.trim() || id;
-                const sizeBytes = (parseInt(sizeStr) || 0) * 1024;
-                const enabled = exists ? !disabled : false;
-
-                modules.push({
-                    id,
-                    name,
-                    enabled,
-                    hasUpdate,
-                    removePending,
-                    existsInModulesDir: exists,
-                    sizeFormatted: utils.formatBytes(sizeBytes)
-                });
-            }
-            modules.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
-            return modules;
-        } catch { return []; }
+    showKsu() {
+        const full = this.data.ksu.full;
+        if (!full || full === '-' || full === 'N/A') return;
+        const content = `<div class="identity-row"><span>Version</span><b>${this.app.utils.escapeHTML(full)}</b></div>`;
+        this.app.utils.showModal(`${this.data.ksu.name || 'Root manager'} version`, content, [
+            { text: 'Done', type: 'primary', result: 'close' }
+        ]);
     }
 
     async bindEvents() {
         document.getElementById('btn-view-modules')?.addEventListener('click', () => this.app.showPage('modules'));
+        document.getElementById('btn-ksu-info')?.addEventListener('click', () => this.showKsu());
+        this.animateCounts();
     }
 
     async update() {

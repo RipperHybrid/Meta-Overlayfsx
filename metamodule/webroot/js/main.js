@@ -1,14 +1,49 @@
-import Utils from './utils.js';
+import { Utils } from './utils.js';
 import { icon } from './icons.js';
-import DashboardPage from './dashboard.js';
-import ModulesPage from './modules.js';
-import SettingsPage from './settings.js';
-import AboutPage from './about.js';
+import { DashboardPage } from './dashboard.js';
+import { ModulesPage } from './modules.js';
+import { SettingsPage } from './settings.js';
+import { AboutPage } from './about.js';
 
-class MetaOverlayApp {
-    constructor() {
+const NAV_ITEMS = [
+    { id: 'dashboard', label: 'Home', icon: 'home' },
+    { id: 'modules', label: 'Modules', icon: 'modules' },
+    { id: 'settings', label: 'Settings', icon: 'settings' },
+    { id: 'about', label: 'About', icon: 'about' }
+];
+
+const PAGE_CLASSES = {
+    dashboard: DashboardPage,
+    modules: ModulesPage,
+    settings: SettingsPage,
+    about: AboutPage
+};
+
+const SHELL = `
+    <div class="app-frame">
+        <header class="app-header">
+            <div class="app-heading">
+                <span class="app-eyebrow" id="manager-eyebrow">metamodule</span>
+                <h1 class="app-title">OverlayFsx</h1>
+                <p class="app-status" id="island-status">Checking device status...</p>
+            </div>
+            <button class="refresh-btn icon-btn" id="global-refresh-btn" title="Refresh" aria-label="Refresh">${icon('refresh')}</button>
+        </header>
+
+        <main class="app-content" id="page-content"></main>
+
+        <nav class="tab-bar" id="bottom-nav" aria-label="Pages">
+            <div class="tab-rail" id="tab-rail">
+                <span class="tab-indicator" id="tab-indicator" aria-hidden="true"></span>
+            </div>
+        </nav>
+    </div>
+`;
+
+class FriendlyApp {
+    constructor(sessionId) {
         this.utils = Utils;
-        this.icon = icon;
+        this.sessionId = sessionId;
         this.currentPage = null;
         this.isLoading = false;
         this.pages = { dashboard: null, modules: null, settings: null, about: null };
@@ -17,190 +52,252 @@ class MetaOverlayApp {
 
     async init() {
         this.renderNav();
-        this.bindGlobalEvents();
-        this.bindGlobalSwipe();
+        this.bindRefresh();
+        this.bindSwipe();
+        window.addEventListener('resize', () => this.syncIndicator(false), { passive: true });
         await this.showPage('dashboard');
-        setTimeout(() => this.updateIslandStatus(), 150);
+        setTimeout(() => this.updateStatus(), 120);
     }
 
-    async updateIslandStatus() {
-        const el = document.getElementById('island-status');
-        const txt = document.getElementById('island-status-text');
-        if (!el || !txt) return;
-
+    async updateStatus() {
+        const status = document.getElementById('island-status');
+        if (!status) return;
         try {
-            const mounted = await this.utils.execCommand(`mountpoint -q "${CONFIG.MNT_DIR}" && echo "1"`)
-                .then(() => true).catch(() => false);
-            const hasRoot = await this.utils.checkRoot();
+            const mounted = await this.utils.isImageMounted();
+            const rooted = await this.utils.checkRoot();
 
+            status.className = 'app-status';
             if (mounted) {
-                el.className = 'island-status';
-                txt.textContent = 'Mounted';
-            } else if (hasRoot) {
-                el.className = 'island-status warn';
-                txt.textContent = 'Unmounted';
+                status.classList.add('ok');
+                status.textContent = 'Ready, image mounted';
+            } else if (!rooted) {
+                status.classList.add('bad');
+                status.textContent = 'Root access unavailable';
             } else {
-                el.className = 'island-status err';
-                txt.textContent = 'No Root';
+                status.classList.add('warn');
+                status.textContent = 'Image not mounted yet';
             }
         } catch {
-            el.className = 'island-status err';
-            txt.textContent = 'Error';
+            status.className = 'app-status bad';
+            status.textContent = 'Status check failed';
         }
     }
 
-    bindGlobalEvents() {
+    bindRefresh() {
         const btn = document.getElementById('global-refresh-btn');
         if (!btn) return;
-
         btn.addEventListener('click', async () => {
-            btn.classList.add('spinning');
-            btn.disabled = true;
+            if (this.isLoading) return;
+            btn.classList.add('is-refreshing');
             try {
                 await this.refreshCurrentPage();
-                await this.updateIslandStatus();
-                this.utils.showToast('Refreshed global webUI', 'success', 1500);
+                await this.updateStatus();
+                this.utils.showToast('Everything is up to date', 'success', 1600);
             } catch {
                 this.utils.showToast('Refresh failed', 'error');
             } finally {
-                btn.classList.remove('spinning');
-                btn.disabled = false;
+                btn.classList.remove('is-refreshing');
             }
         });
     }
 
-    bindGlobalSwipe() {
-        const el = document.getElementById('page-content');
-        if (!el) return;
-        let startX = 0, startY = 0, locked = false;
+    bindSwipe() {
+        const content = document.getElementById('page-content');
+        if (!content) return;
+        let startX = 0;
+        let startY = 0;
+        let blocked = false;
 
-        el.addEventListener('touchstart', e => {
-            startX = e.changedTouches[0].screenX;
-            startY = e.changedTouches[0].screenY;
-            locked = false;
+        content.addEventListener('touchstart', event => {
+            if (document.body.classList.contains('sheet-open')) return;
+            startX = event.changedTouches[0].screenX;
+            startY = event.changedTouches[0].screenY;
+            blocked = false;
         }, { passive: true });
 
-        el.addEventListener('touchmove', e => {
-            if (locked) return;
-            const dx = Math.abs(e.changedTouches[0].screenX - startX);
-            const dy = Math.abs(e.changedTouches[0].screenY - startY);
-            if (dy > dx + 10) locked = true;
+        content.addEventListener('touchmove', event => {
+            if (blocked) return;
+            const dx = Math.abs(event.changedTouches[0].screenX - startX);
+            const dy = Math.abs(event.changedTouches[0].screenY - startY);
+            if (dy > dx + 10) blocked = true;
         }, { passive: true });
 
-        el.addEventListener('touchend', e => {
-            if (locked) return;
-            const dx = e.changedTouches[0].screenX - startX;
-            const dy = e.changedTouches[0].screenY - startY;
+        content.addEventListener('touchend', event => {
+            if (document.body.classList.contains('sheet-open') || blocked) return;
+            const dx = event.changedTouches[0].screenX - startX;
+            const dy = event.changedTouches[0].screenY - startY;
             if (Math.abs(dx) < 50 || Math.abs(dy) > Math.abs(dx) * 0.6) return;
 
-            const navOrder = ['dashboard', 'modules', 'settings', 'about'];
-            const currentIndex = navOrder.indexOf(this.currentPage);
-            if (currentIndex === -1) return;
-
-            let nextIndex = currentIndex;
-            if (dx < 0 && currentIndex < navOrder.length - 1) {
-                nextIndex = currentIndex + 1;
-            } else if (dx > 0 && currentIndex > 0) {
-                nextIndex = currentIndex - 1;
-            }
-
-            if (nextIndex !== currentIndex) {
-                this.showPage(navOrder[nextIndex]);
-            }
+            const order = NAV_ITEMS.map(item => item.id);
+            const index = order.indexOf(this.currentPage);
+            if (index === -1) return;
+            let next = index;
+            if (dx < 0 && index < order.length - 1) next = index + 1;
+            else if (dx > 0 && index > 0) next = index - 1;
+            if (next !== index) this.showPage(order[next]);
         }, { passive: true });
-    }
-
-    async refreshCurrentPage() {
-        if (this.currentPage && this.pages[this.currentPage]) {
-            const page = this.pages[this.currentPage];
-            if (typeof page.update === 'function') {
-                await page.update();
-            } else if (typeof page.render === 'function') {
-                const content = document.getElementById('page-content');
-                content.innerHTML = await page.render();
-                if (typeof page.bindEvents === 'function') await page.bindEvents();
-            }
-        }
     }
 
     renderNav() {
-        const nav = document.getElementById('bottom-nav');
-        if (!nav) return;
-
-        const pages = [
-            { id: 'dashboard', label: 'Dash',     iconName: 'tachometer-alt' },
-            { id: 'modules',   label: 'Modules',  iconName: 'cubes' },
-            { id: 'settings',  label: 'Settings', iconName: 'sliders-h' },
-            { id: 'about',     label: 'About',    iconName: 'info-circle' },
-        ];
-
-        nav.innerHTML = pages.map(p => `
-            <button class="nav-item ${this.currentPage === p.id ? 'active' : ''}" data-page="${p.id}">
-                ${this.icon(p.iconName)}
-                <span>${p.label}</span>
-            </button>
-        `).join('');
-
-        nav.querySelectorAll('.nav-item').forEach(btn => {
-            btn.addEventListener('click', e => {
-                const page = e.currentTarget.dataset.page;
-                if (this.currentPage !== page) this.showPage(page);
+        const rail = document.getElementById('tab-rail');
+        const indicator = document.getElementById('tab-indicator');
+        if (!rail) return;
+        if (!rail.dataset.ready) {
+            rail.querySelectorAll('.tab').forEach(tab => tab.remove());
+            NAV_ITEMS.forEach(item => {
+                const tab = document.createElement('button');
+                tab.className = 'tab';
+                tab.dataset.route = item.id;
+                tab.setAttribute('aria-label', item.label);
+                tab.innerHTML = `<span class="tab-icon">${icon(item.icon)}</span><span class="tab-label">${item.label}</span>`;
+                tab.addEventListener('click', () => {
+                    if (this.currentPage !== tab.dataset.route) this.showPage(tab.dataset.route);
+                });
+                rail.appendChild(tab);
             });
+            rail.dataset.ready = '1';
+        }
+        rail.querySelectorAll('.tab').forEach(tab => {
+            const active = tab.dataset.route === this.currentPage;
+            tab.classList.toggle('active', active);
+            tab.setAttribute('aria-current', active ? 'page' : 'false');
+            if (active) {
+                const left = tab.offsetLeft - (rail.clientWidth - tab.offsetWidth) / 2;
+                rail.scrollTo({ left: Math.max(0, left), behavior: indicator?.dataset.ready ? 'smooth' : 'auto' });
+            }
+        });
+        requestAnimationFrame(() => this.syncIndicator());
+        if (indicator) indicator.setAttribute('data-ready', '1');
+    }
+
+    syncIndicator(animate = true) {
+        const rail = document.getElementById('tab-rail');
+        const indicator = document.getElementById('tab-indicator');
+        const active = rail?.querySelector('.tab.active');
+        if (!rail || !indicator || !active) return;
+        const railRect = rail.getBoundingClientRect();
+        const rect = active.getBoundingClientRect();
+        const left = rect.left - railRect.left + rail.scrollLeft;
+        const top = rect.top - railRect.top + rail.scrollTop;
+        const shouldAnimate = animate && indicator.dataset.ready === '1';
+        indicator.style.transition = shouldAnimate ? '' : 'none';
+        indicator.style.width = `${rect.width}px`;
+        indicator.style.height = `${rect.height}px`;
+        indicator.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+        indicator.dataset.ready = '1';
+        if (!shouldAnimate) {
+            indicator.offsetWidth;
+            indicator.style.transition = '';
+        }
+    }
+
+    decorate() {
+        const content = document.getElementById('page-content');
+        if (!content) return;
+        content.querySelectorAll('.hero-card, .stat-tile, .section-card, .module-row, .path-row, .identity-row, .credit-row').forEach((element, index) => {
+            element.style.setProperty('--i', String(index % 24));
         });
     }
 
-    async showPage(page, options = {}) {
+    enterPage() {
+        const content = document.getElementById('page-content');
+        if (!content) return;
+        content.classList.remove('is-entering');
+        void content.offsetWidth;
+        content.classList.add('is-entering');
+    }
+
+    async refreshCurrentPage() {
+        const page = this.pages[this.currentPage];
+        if (!page) return;
+        if (typeof page.update === 'function') await page.update();
+        else if (typeof page.render === 'function') {
+            const content = document.getElementById('page-content');
+            content.innerHTML = await page.render();
+            if (typeof page.bindEvents === 'function') await page.bindEvents();
+        }
+        this.decorate();
+        this.enterPage();
+    }
+
+    async showPage(route) {
         if (this.isLoading) return;
         this.isLoading = true;
-        this.currentPage = page;
+        this.currentPage = route;
         this.renderNav();
-
-        document.body.className = `theme-${page}`;
-
-        window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+        document.querySelector('.app-frame')?.scrollTo({ top: 0, left: 0, behavior: 'auto' });
 
         const content = document.getElementById('page-content');
-        content.innerHTML = '<div class="spinner"></div>';
+        content.innerHTML = `
+            <div class="page">
+                <div class="section-card loading-card">
+                    <span class="loading-note">Loading your device details...</span>
+                </div>
+            </div>
+        `;
 
         try {
-            let html = '';
-            if (page === 'dashboard') {
-                this.pages.dashboard = new DashboardPage(this);
-                html = await this.pages.dashboard.render();
-                content.innerHTML = html;
-                await this.pages.dashboard.bindEvents();
-            } else if (page === 'modules') {
-                this.pages.modules = new ModulesPage(this);
-                html = await this.pages.modules.render();
-                content.innerHTML = html;
-                await this.pages.modules.bindEvents();
-            } else if (page === 'settings') {
-                this.pages.settings = new SettingsPage(this);
-                html = await this.pages.settings.render();
-                content.innerHTML = html;
-                await this.pages.settings.bindEvents();
-            } else if (page === 'about') {
-                this.pages.about = new AboutPage(this);
-                html = await this.pages.about.render();
-                content.innerHTML = html;
-                await this.pages.about.bindEvents();
-            }
+            const PageClass = PAGE_CLASSES[route];
+            if (!PageClass) throw new Error('Unknown page');
+            this.pages[route] = new PageClass(this);
+            content.innerHTML = await this.pages[route].render();
+            this.decorate();
+            await this.pages[route].bindEvents();
+            this.enterPage();
         } catch (error) {
             content.innerHTML = `
-                <div class="empty-state">
-                    ${this.icon('exclamation-triangle')}
-                    <h3>Error Loading Page</h3>
-                    <p>${error.message}</p>
+                <div class="page">
+                    <div class="section-card">
+                        <div class="section-title">Something went wrong</div>
+                        <div class="section-body muted">${this.utils.escapeHTML(error.message)}</div>
+                        <div class="button-row"><button class="primary-btn" id="retry-page">Try again</button></div>
+                    </div>
                 </div>
             `;
+            document.getElementById('retry-page')?.addEventListener('click', () => this.showPage(route));
+            this.enterPage();
         } finally {
             this.isLoading = false;
         }
     }
 }
 
+async function resolveLogFile() {
+    const moduleDir = CONFIG.BINARY.substring(0, CONFIG.BINARY.lastIndexOf('/'));
+    const command = `. "${moduleDir}/utils.sh" >/dev/null 2>&1; ofx_log_path`;
+    try {
+        const path = (await Utils.execCommand(command)).trim();
+        if (Utils.validLogPath(path)) {
+            CONFIG.LOG_FILE = path;
+        } else {
+            CONFIG.LOG_FILE = '';
+        }
+    } catch {
+        CONFIG.LOG_FILE = '';
+    }
+}
+
+async function updateManagerEyebrow() {
+    const eyebrow = document.getElementById('manager-eyebrow');
+    if (!eyebrow) return;
+    try {
+        const manager = await Utils.detectManager();
+        if (manager.name === 'APatch' || manager.name === 'KernelSU') {
+            eyebrow.textContent = `${manager.name} metamodule`;
+        }
+    } catch {}
+}
+
+export async function bootApp() {
+    document.getElementById('app-shell').innerHTML = SHELL;
+    await Promise.all([resolveLogFile(), updateManagerEyebrow()]);
+    const sessionId = Date.now().toString(36);
+    Utils.logToFile(`WebUI opened session=${sessionId}`, 'INFO');
+    window.app = new FriendlyApp(sessionId);
+}
+
 if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => { window.app = new MetaOverlayApp(); });
+    document.addEventListener('DOMContentLoaded', bootApp);
 } else {
-    window.app = new MetaOverlayApp();
+    bootApp();
 }

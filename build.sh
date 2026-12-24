@@ -41,19 +41,20 @@ mkdir -p "$MODULE_OUTPUT_DIR"
 
 echo ""
 echo "Building Web UI..."
+HAS_BUILD_STEP=false
 if [ -d "$WEBROOT_DIR" ]; then
     pushd "$WEBROOT_DIR" > /dev/null
 
-    if [ ! -f "package.json" ]; then
-        echo "Error: package.json not found in $WEBROOT_DIR"
-        exit 1
+    if [ -f "package.json" ] && ls vite.config.* 1> /dev/null 2>&1; then
+        echo "Installing web dependencies..."
+        npm install
+
+        echo "Bundling web assets..."
+        npm run build
+        HAS_BUILD_STEP=true
+    else
+        echo "Skipping web build, shipping normal webui"
     fi
-
-    echo "Installing web dependencies..."
-    npm install
-
-    echo "Bundling web assets..."
-    npm run build
 
     popd > /dev/null
 else
@@ -86,12 +87,15 @@ cp target/x86_64-linux-android/release/overlayfsx \
 
 echo "Copying metamodule files..."
 cp "$METAMODULE_DIR"/module.prop "$MODULE_OUTPUT_DIR/"
-cp "$METAMODULE_DIR"/banner* "$MODULE_OUTPUT_DIR/" 2>/dev/null || true
 cp "$METAMODULE_DIR"/*.sh "$MODULE_OUTPUT_DIR/"
 
-echo "Copying bundled webroot..."
+echo "Copying webroot..."
 mkdir -p "$MODULE_OUTPUT_DIR/webroot"
-cp -r "$WEBROOT_DIR/dist/"* "$MODULE_OUTPUT_DIR/webroot/"
+if [ "$HAS_BUILD_STEP" = true ]; then
+    cp -r "$WEBROOT_DIR/dist/"* "$MODULE_OUTPUT_DIR/webroot/"
+else
+    cp -r "$WEBROOT_DIR/"* "$MODULE_OUTPUT_DIR/webroot/"
+fi
 
 echo "Setting permissions..."
 chmod 755 "$MODULE_OUTPUT_DIR"/*.sh

@@ -1,119 +1,81 @@
-# Overlayfsx
+# OverlayFsx
 
 <div align="center">
 
-![Build Status](https://img.shields.io/github/actions/workflow/status/RipperHybrid/meta-overlayfsx/build.yml?branch=main&style=flat&color=purple&label=Build&logo=github)
-![License](https://img.shields.io/github/license/RipperHybrid/meta-overlayfsx?style=flat&color=blue)
+![Build Status](https://img.shields.io/github/actions/workflow/status/RipperHybrid/Meta-Overlayfsx/build.yml?branch=Master&style=flat&color=purple&label=Build&logo=github)
+![License](https://img.shields.io/github/license/RipperHybrid/Meta-Overlayfsx?style=flat&color=blue)
 
 </div>
 
-**Overlayfsx** is an advanced evolution of the original KernelSU overlayfs metamodule. It introduces a modern WebUI, robust image management, and a real-time kernel mount inspector to handle modules efficiently using an ext4 image overlay.
+OverlayFsx stores module file changes in a single 2 GB sparse ext4 image and mounts them at boot with OverlayFS. In KernelSU or APatch, it appears as **OverlayFS Enhanced** (`meta-overlayfsx`).
 
-## ✨ Key Features
+There is no background daemon. Overlays are mounted once at boot and managed by the kernel until reboot.
 
-### 1. 🖥️ Modern WebUI
-A comprehensive dashboard integrated directly into KernelSU Manager.
-- **Dashboard:** Multi-segment donut chart visualizing per-partition storage usage, live mount status, and system stats with ambient themed backgrounds.
-- **Module Manager:** Redesigned slab cards with real-time file counts and conflict detection sourced directly from the kernel. Search, filter, enable/disable, uninstall, and drill down into per-file conflict resolution.
-- **Tools:** Syntax-highlighted log viewer with copy/refresh, one-tap storage optimization (hole punching), and self-uninstall/restore capability.
-- **Design:** Dark glassmorphism theme with `Outfit` + `DM Mono` typefaces, per-page orb backgrounds, swipe navigation, and responsive layout.
+See [Feature Documentation](.github/resources/feature.md) for paths and CLI details, and [changelog.md](changelog.md) for release notes.
 
-### 2. 🛡️ Robust Architecture
-- **Dual-Directory:** Keeps metadata (props, disable flags) in `/data/adb/modules` and content in a mounted ext4 image.
-- **Auto-Repair:** Automatically cleans up orphaned modules and "skip_mount" artifacts on boot.
-- **First-Time Sync:** Interactive volume-key prompt during initial install to migrate existing modules into the ext4 image.
-- **Universal Binary:** Auto-selects `aarch64` or `x86_64` binary during installation.
+## Features
 
-### 3. ⚡ Real-Time Kernel Inspector
-- **No Guessing:** Queries `/proc/mounts` directly from the Linux kernel to extract the exact `lowerdir` chains currently being enforced.
-- **Conflict Resolution:** Identifies exactly which module "wins" and which are "shadowed" for every overlaid file, with drill-down into per-file path details.
-- **Dual Output:** Human-readable tree format for CLI or structured JSON (`inspect -r`) for WebUI integration.
-- **Deduplication:** Filters out visually identical conflicts caused by Android symlinks.
+- Works with KernelSU and APatch (`arm64-v8a` and `x86_64`).
+- Offline-ready WebUI with dashboard, module manager, policy editor, and log viewer.
+- Live mount inspection and per-file verification against the running system.
+- Conflict reporting with auto or manual module priority ordering (`1..9999`).
+- Skip specific modules at boot without deleting their files.
+- Module isolation so a failing module does not break working ones.
+- Safe staged module updates with free-space checks and boot recovery.
+- Sparse image compaction with real on-disk size reporting.
+- Rotating boot logs (newest 5 kept) shared with WebUI actions.
 
-### 4. ⚡ Storage Optimization
-- **Smart Management:** Uses sparse files for the module image.
-- **Optimization Tool:** Built-in `xcp` command punches holes in the image file, reclaiming disk space from deleted modules without destroying the image.
+## Install
 
-## 📥 Installation
-
-1. Download the latest `overlayfsx-v*.zip` from Releases.
-2. Install via KernelSU Manager **OR** via ADB:
-
-```bash
-adb push overlayfsx-v1.3.4.zip /sdcard/
-adb shell su -c 'ksud module install /sdcard/overlayfsx-v1.3.4.zip'
-```
-
+1. Download the latest zip from Releases.
+2. Install it in KernelSU Manager or APatch.
 3. Reboot.
 
-## 🚀 Usage
+On first install, you can choose whether to move existing modules into the image:
 
-### Accessing the WebUI
+- **Volume Up**: move modules.
+- **Volume Down** or timeout: skip.
 
-1. Open **KernelSU Manager**.
-2. Go to the **Modules** tab.
-3. Find **OverlayFS Enhanced**.
-4. Click the **WebUI** button.
+## CLI
 
-### Real-Time Mount Inspection
+The WebUI covers normal usage. For scripting or debugging, see the [CLI reference](.github/resources/feature.md#cli-reference).
 
-View exactly what the kernel is enforcing right now:
+## Build
 
-```bash
-# Human-readable tree output
-/data/adb/modules/meta-overlayfsx/overlayfsx inspect
+Requirements:
 
-# Structured JSON for scripts or WebUI
-/data/adb/modules/meta-overlayfsx/overlayfsx inspect -r
-```
-
-### Storage Optimization
-
-Reclaim disk space from deleted or updated modules (requires reboot for size changes to appear in file managers):
+- `cargo`
+- `cross` or `cargo-ndk`
+- Android targets for the selected build tool
 
 ```bash
-/data/adb/modules/meta-overlayfsx/overlayfsx xcp <src> <dst> --punch-hole
-```
-
-Or use the one-tap **Optimize Storage** button in the WebUI Settings page.
-
-## 🏗️ Building
-
-**Requirements:** `cargo`, `cargo-ndk`, `cross` (optional).
-
-```bash
-# Build locally (Artifacts will be in target/module/)
 ./build.sh
 ```
 
-## 👥 Credits & Acknowledgements
+Binaries and module files are written to `target/module`.
+
+## Reporting Issues
+
+This is a modified fork. Report bugs related to the WebUI, kernel inspector, module sync, or fork-specific features to [@RipperHybrid](https://github.com/RipperHybrid). Do not report fork-specific issues to the original KernelSU maintainers.
+
+## Credits
 
 ### Fork Maintainer
 
-* **AshBorn** ([@RipperHybrid](https://github.com/RipperHybrid)) — WebUI development, kernel inspector, module sync, UI/UX design, and ongoing maintenance.
+- **AshBorn** ([@RipperHybrid](https://github.com/RipperHybrid)) - WebUI, kernel inspector, module sync, UI/UX, and maintenance.
 
 ### Original Base Project
 
-Huge thanks to the original creators who built the Meta OverlayFS foundation:
+- [weishu / tiann](https://github.com/tiann)
+- [Ylarod](https://github.com/Ylarod)
+- [Wang Han](https://github.com/aviraxp)
+- [7a72](https://github.com/7a72)
 
-* [weishu](https://github.com/tiann)
-* [Ylarod](https://github.com/Ylarod)
-* [Wang Han](https://github.com/aviraxp)
-* [7a72](https://github.com/7a72)
+### Community Contributions
+
+- @rayrzy - stale staging cleanup and temp-dir handling.
+- @zwz211123 - atomic staged-update publishing.
 
 ### Open Source
 
-This project uses components from:
-
-* `hole-punch` (Rust crate)
-* `rustix` & `procfs`
-
-## 📄 License
-
-Licensed under **GPL-3.0**.
-
----
-
-## 📝 Reporting Issues
-
-**Important:** This is a modified fork. Please report bugs related to the WebUI, kernel inspector, module sync, or any fork-specific features to [@RipperHybrid](https://github.com/RipperHybrid). Do **not** report issues with this fork to the original KernelSU maintainers.
+Built with open-source libraries including `hole-punch`, `rustix`, `procfs`, `jwalk`, `serde`, and `serde_json`.

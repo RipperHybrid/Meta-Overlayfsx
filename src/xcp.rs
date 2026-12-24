@@ -1,5 +1,9 @@
+// Sparse file copy utility with optional zero-block hole punching
+// Calls sync_all before returning so loop mounts see consistent data
+
 use anyhow::{bail, Context, Result};
 use hole_punch::*;
+use log::info;
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
@@ -34,7 +38,7 @@ pub fn run(args: &[String]) -> Result<()> {
 }
 
 fn print_usage() {
-    eprintln!("Usage: overlayfsx xcp <src> <dst> [--punch-hole]");
+    info!(target: "overlayfsx::help", "Usage: overlayfsx xcp <src> <dst> [--punch-hole]");
 }
 
 // TODO: use libxcp to improve the speed if cross's MSRV is 1.70
@@ -63,7 +67,9 @@ pub fn copy_sparse_file<P: AsRef<Path>, Q: AsRef<Path>>(
             src_file.seek(SeekFrom::Start(start))?;
             dst_file.seek(SeekFrom::Start(start))?;
 
-            let mut buffer = [0; 4096];
+            // 256KB buffer instead of the old 4KB buffer
+            // Larger reads reduce syscalls on UFS 3.1 and 4.0 flash storage
+            let mut buffer = [0u8; 262144];
             let mut total_bytes_copied = 0;
 
             while total_bytes_copied < end - start {
@@ -86,5 +92,6 @@ pub fn copy_sparse_file<P: AsRef<Path>, Q: AsRef<Path>>(
         }
     }
 
+    dst_file.sync_all()?;
     Ok(())
 }

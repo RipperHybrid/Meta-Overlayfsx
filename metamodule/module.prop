@@ -1,9 +1,10 @@
 id=meta-overlayfsx
 metamodule=1
 name=OverlayFS Enhanced
-version=1.3.4
-versionCode=13400
+version=1.4.0
+versionCode=14000
 author=AshBorn (@Ripper_Hybrid) & KernelSU Devs
 description=Next-Gen OverlayFS engine with real-time kernel inspection & native WebUI.
-updateJson=https://overlayfsx.pages.dev/update.json
-banner=banner
+updateJson=https://overlayfsx.pages.dev/assets/update.json
+banner=https://overlayfsx.pages.dev/assets/banner.png
+log=none
